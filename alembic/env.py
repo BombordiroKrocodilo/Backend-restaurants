@@ -8,7 +8,7 @@ from sqlalchemy import engine_from_config, pool
 load_dotenv()
 
 from app.db import Base
-from app import models  # noqa: F401  — регистрирует Restaurant, Review
+from app import models
 
 config = context.config
 

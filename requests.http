@@ -3,7 +3,8 @@
 #   psql -U postgres -d restaurants -c "TRUNCATE reviews, restaurants RESTART IDENTITY CASCADE;"
 
 @base = http://localhost:8000
-
+@user = alice
+@pass = secret123
 ### Сервис жив?
 GET {{base}}/health
 
@@ -171,3 +172,45 @@ GET {{base}}/api/restaurants/3
 
 ### Отзывы удалённого ресторана (каскад)
 GET {{base}}/api/restaurants/3/reviews
+
+### Регистрация
+POST {{base}}/auth/register
+Content-Type: application/json
+
+{ "username": "{{user}}", "password": "{{pass}}" }
+
+### Повторная регистрация → 409
+POST {{base}}/auth/register
+Content-Type: application/json
+
+{ "username": "{{user}}", "password": "{{pass}}" }
+
+### me без авторизации → 401
+GET {{base}}/auth/me
+
+### me c Basic
+GET {{base}}/auth/me
+Authorization: Basic {{user}} {{pass}}
+
+### Создание без авторизации → 401
+POST {{base}}/api/restaurants
+Content-Type: application/json
+
+{ "title": "X", "address": "Y", "cuisine": "Z" }
+
+### Создание с Basic — owner_id ставит сервер
+POST {{base}}/api/restaurants
+Authorization: Basic {{user}} {{pass}}
+Content-Type: application/json
+
+{ "title": "Пушкин", "address": "Тверская 1", "cuisine": "русская" }
+
+### Логин → JWT
+POST {{base}}/auth/login
+Authorization: Basic {{user}} {{pass}}
+
+### Bearer-запрос
+GET {{base}}/auth/me
+Authorization: Bearer <вставить access_token>
+
+### Админ регистрируется отдельно (через сид) — проверка 403 у чужой записи

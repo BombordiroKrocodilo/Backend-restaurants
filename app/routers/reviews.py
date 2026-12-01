@@ -1,39 +1,75 @@
-from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Restaurant, Review
+from ..deps import get_current_user, require_owner_or_admin
+from ..models import Restaurant, Review, User
 from ..schemas import ReviewCreate, ReviewOut
 
 router = APIRouter(prefix="/api/restaurants", tags=["reviews"])
 
-@router.post("/{rid}/reviews", status_code=201, response_model=ReviewOut)
-def create_review(rid: int, payload: ReviewCreate, db: Session = Depends(get_db)):
-    restaurant = db.get(Restaurant, rid)
-    if restaurant is None:
-        return JSONResponse(status_code=404, content={"error": "restaurant not found"})
 
-    review = Review(restaurant_id=rid, **payload.model_dump())
+@router.post("/{rid}/reviews", status_code=201, response_model=ReviewOut)
+def create_review(
+    rid: int, payload: ReviewCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if db.get(Restaurant, rid) is None:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+    review = Review(restaurant_id=rid, owner_id=user.id, **payload.model_dump())
     db.add(review)
     try:
         db.flush()
         db.commit()
     except IntegrityError:
         db.rollback()
-        return JSONResponse(
+        raise HTTPException(
             status_code=409,
-            content={"error": "этот автор уже оставлял отзыв на этот ресторан", "field": "author"},
+            detail={"error": "этот автор уже оставлял отзыв на этот ресторан", "field": "author"},
         )
     db.refresh(review)
     return review
 
+
 @router.get("/{rid}/reviews", response_model=list[ReviewOut])
 def list_reviews(rid: int, db: Session = Depends(get_db)):
-    restaurant = db.get(Restaurant, rid)
-    if restaurant is None:
-        return JSONResponse(status_code=404, content={"error": "restaurant not found"})
+    if db.get(Restaurant, rid) is None:
+        raise HTTPException(status_code=404, detail="restaurant not found")
     stmt = select(Review).where(Review.restaurant_id == rid).order_by(Review.id)
     return db.execute(stmt).scalars().all()
+
+
+@router.patch("/{rid}/reviews/{rev_id}", response_model=ReviewOut)
+def update_review(
+    rid: int, rev_id: int, payload: ReviewCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rv = db.get(Review, rev_id)
+    if rv is None or rv.restaurant_id != rid:
+        raise HTTPException(status_code=404, detail="not found")
+    require_owner_or_admin(rv.owner_id, user)
+    for k, v in payload.model_dump().items():
+        setattr(rv, k, v)
+    db.commit()
+    db.refresh(rv)
+    return rv
+
+
+@router.delete("/{rid}/reviews/{rev_id}", status_code=204)
+def delete_review(
+    rid: int, rev_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rv = db.get(Review, rev_id)
+    if rv is None or rv.restaurant_id != rid:
+        raise HTTPException(status_code=404, detail="not found")
+    require_owner_or_admin(rv.owner_id, user)
+    db.delete(rv)
+    db.commit()
+    return Response(status_code=204)
