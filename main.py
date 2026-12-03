@@ -1,14 +1,26 @@
+from pathlib import Path
+
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 import time
 
-from app.db import Base, engine
+from app.config import FRONTEND_URL
 from app.routers import restaurants, reviews, auth
 
+FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
 
-app = FastAPI(title="Restaurants API", version="2.0")
+app = FastAPI(title="Restaurants API", version="3.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[FRONTEND_URL],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.middleware("http")
@@ -20,6 +32,22 @@ async def log_requests(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path == "/" or request.url.path.startswith("/static"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'"
+        )
+    return response
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_handler(request: Request, exc: RequestValidationError):
     err = exc.errors()[0]
@@ -27,25 +55,18 @@ async def validation_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=400, content={"error": err["msg"], "field": str(field)})
 
 
-@app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    detail = exc.detail
-    if isinstance(detail, dict):
-        content = detail
-    else:
-        content = {"error": str(detail), "field": ""}
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=content,
-        headers=getattr(exc, "headers", None),
-    )
-
-
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+
 app.include_router(auth.router)
 app.include_router(restaurants.router)
 app.include_router(reviews.router)
+
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

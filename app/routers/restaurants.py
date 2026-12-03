@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, HTTPException
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -8,6 +8,7 @@ from ..db import get_db
 from ..deps import get_current_user, get_current_user_optional, require_owner_or_admin
 from ..models import Restaurant, Review, User
 from ..schemas import RestaurantCreate, RestaurantUpdate, RestaurantOut
+from ..csrf import check_csrf
 
 router = APIRouter(prefix="/api/restaurants", tags=["restaurants"])
 
@@ -15,9 +16,12 @@ router = APIRouter(prefix="/api/restaurants", tags=["restaurants"])
 @router.post("", status_code=201, response_model=RestaurantOut)
 def create_restaurant(
     payload: RestaurantCreate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     r = Restaurant(**payload.model_dump(), owner_id=user.id)
     db.add(r)
     db.commit()
@@ -78,10 +82,12 @@ def get_restaurant(rid: int, db: Session = Depends(get_db)):
 
 @router.patch("/{rid}", response_model=RestaurantOut)
 def update_restaurant(
-    rid: int, payload: RestaurantUpdate,
+    rid: int, payload: RestaurantUpdate, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     r = db.get(Restaurant, rid)
     if r is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -95,10 +101,12 @@ def update_restaurant(
 
 @router.put("/{rid}", response_model=RestaurantOut)
 def replace_restaurant(
-    rid: int, payload: RestaurantCreate,
+    rid: int, payload: RestaurantCreate, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     r = db.get(Restaurant, rid)
     if r is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -112,10 +120,12 @@ def replace_restaurant(
 
 @router.delete("/{rid}", status_code=204)
 def delete_restaurant(
-    rid: int,
+    rid: int, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     r = db.get(Restaurant, rid)
     if r is None:
         raise HTTPException(status_code=404, detail="not found")

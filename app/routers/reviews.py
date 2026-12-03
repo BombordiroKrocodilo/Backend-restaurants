@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -7,16 +8,19 @@ from ..db import get_db
 from ..deps import get_current_user, require_owner_or_admin
 from ..models import Restaurant, Review, User
 from ..schemas import ReviewCreate, ReviewOut
+from ..csrf import check_csrf
 
 router = APIRouter(prefix="/api/restaurants", tags=["reviews"])
 
 
 @router.post("/{rid}/reviews", status_code=201, response_model=ReviewOut)
 def create_review(
-    rid: int, payload: ReviewCreate,
+    rid: int, payload: ReviewCreate, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     if db.get(Restaurant, rid) is None:
         raise HTTPException(status_code=404, detail="restaurant not found")
 
@@ -45,10 +49,12 @@ def list_reviews(rid: int, db: Session = Depends(get_db)):
 
 @router.patch("/{rid}/reviews/{rev_id}", response_model=ReviewOut)
 def update_review(
-    rid: int, rev_id: int, payload: ReviewCreate,
+    rid: int, rev_id: int, payload: ReviewCreate, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     rv = db.get(Review, rev_id)
     if rv is None or rv.restaurant_id != rid:
         raise HTTPException(status_code=404, detail="not found")
@@ -62,10 +68,12 @@ def update_review(
 
 @router.delete("/{rid}/reviews/{rev_id}", status_code=204)
 def delete_review(
-    rid: int, rev_id: int,
+    rid: int, rev_id: int, request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if request.cookies.get("session"):
+        check_csrf(request)
     rv = db.get(Review, rev_id)
     if rv is None or rv.restaurant_id != rid:
         raise HTTPException(status_code=404, detail="not found")

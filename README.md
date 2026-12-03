@@ -175,4 +175,31 @@ ORDER BY restaurants.id;
 
 ## Интерфейс
 
-<!-- С лабы 4: скриншот, например ![Интерфейс](docs/screenshot.png) -->
+![Интерфейс](docs/screenshot.png)
+![Интерфейс](docs/screenshot2.png)
+![Интерфейс](docs/screenshot3.png)
+![Интерфейс](docs/screenshot4.png)
+
+Страница отдаётся бэкендом по `/` (`FileResponse` + `StaticFiles` для `/static`), поэтому фронт и API на одном origin — CORS не требуется. Формы логина, создания, редактирования и удаления скрыты, пока пользователь не вошёл.
+
+### Вход и сессия
+
+- `POST /auth/session` (`username`, `password`) ставит две cookie:
+  - `session` — JWT, `HttpOnly`, `SameSite=Lax` (JS не видит токен);
+  - `csrf_token` — случайный токен, **не** `HttpOnly` (JS читает и кладёт в заголовок `X-CSRF-Token`).
+- Токен **не** хранится в `localStorage` (требование ★★).
+- `DELETE /auth/session` — выход, cookie удаляются.
+
+### CSRF
+
+Мутирующие эндпоинты (`POST/PATCH/PUT/DELETE`) при наличии cookie `session` требуют заголовок `X-CSRF-Token`, равный cookie `csrf_token` (`app/csrf.py::check_csrf`). Запрос с cookie `session` без заголовка → `403`. Это защищает от CSRF, потому что чужой сайт не может прочитать `csrf_token` (same-origin policy) и подставить его в заголовок.
+
+### XSS
+
+Весь текст из БД (`title`, `address`, `cuisine`, `author`, `text`) выводится через `textContent` / `createElement`, без `innerHTML`. Строка `<img src=x onerror=alert(1)>` отображается как текст и не выполняется.
+
+### Заголовки безопасности
+
+- Все ответы: `X-Content-Type-Options: nosniff`.
+- Страница `/` и `/static/*`: `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`.
+- `script-src` без `'unsafe-inline'` — инлайн-скрипты запрещены; `app.js` подключается как `/static/app.js`.
