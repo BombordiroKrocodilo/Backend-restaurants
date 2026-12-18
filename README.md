@@ -203,3 +203,169 @@ ORDER BY restaurants.id;
 - Все ответы: `X-Content-Type-Options: nosniff`.
 - Страница `/` и `/static/*`: `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`.
 - `script-src` без `'unsafe-inline'` — инлайн-скрипты запрещены; `app.js` подключается как `/static/app.js`.
+
+## Docker и соседние сервисы
+
+Проект поднимается одной командой `docker compose up`: бэкенд, база, страница, второй сервис `reports`, Redis и Nginx. У бэкенда свой `Dockerfile`, данные базы — в именованном volume `pgdata`, настройки — из `.env`, в репозитории `.env.example`. Второй сервис работает в отдельном контейнере, основной обращается к нему по HTTP по имени сервиса. Если второй сервис недоступен, основной отвечает `503`. Каждый запрос пишет строку лога в stdout.
+
+| | |
+| --- | --- |
+| Сервисы compose | `db`, `backend`, `reports`, `redis`, `notifier`, `nginx` |
+| Второй сервис | `reports` — `POST /report`, отдельный контейнер |
+| Брокер | Redis Streams `restaurant_events`, получатель `notifier` |
+| Кэш | Redis, `/api/restaurants/stats`, заголовок `X-Cache` |
+| Прокси | Nginx на `http://localhost:8080` |
+| CI | `.github/workflows/ci.yml`, `.github/workflows/backcheck.yml` |
+
+### Как запустить
+
+```bash
+# 1. .env
+cp .env.example .env
+# заполнить POSTGRES_PASSWORD, SECRET_KEY
+
+# 2. собрать и поднять
+docker compose build
+docker compose up -d
+
+# 3. проверить
+curl http://localhost:8000/health
+curl http://localhost:8080/health
+```
+
+Сайт: `http://localhost:8000/` напрямую или `http://localhost:8080/` через Nginx. Swagger UI — `http://localhost:8000/docs`. Backend при старте выполняет `alembic upgrade head && python seeds.py`, поэтому схема и админ создаются автоматически.
+
+Остановка:
+
+```bash
+docker compose down        # volume pgdata сохраняется
+docker compose down -v     # удалить и volume (данные пропадут)
+```
+
+### Dockerfile
+
+```dockerfile
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev curl
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+`COPY requirements.txt` идёт до `COPY . .` — слой с зависимостями кэшируется. `PYTHONUNBUFFERED=1` — `print` из middleware сразу идёт в stdout контейнера. Аналогичные Dockerfile есть у `reports/` и `notifier/`.
+
+### docker-compose.yml
+
+- `db` — `postgres:16-alpine`, volume `pgdata:/var/lib/postgresql/data`, healthcheck `pg_isready`.
+- `backend` — `build: .`, `env_file: .env`, `DATABASE_URL` указывает на `db`, `REPORTS_URL=http://reports:8001`, `REDIS_URL=redis://redis:6379/0`; `depends_on`: `db` (healthy), `reports`, `redis`; `command` — миграции, сиды, uvicorn.
+- `reports` — `build: ./reports`, порт `8001`.
+- `redis` — `redis:7-alpine`, порт `6379`.
+- `notifier` — `build: ./notifier`, `REDIS_URL`, `depends_on: redis`.
+- `nginx` — `nginx:1.27-alpine`, монтирует `nginx/nginx.conf`, порт `8080:80`.
+
+Контейнеры видят друг друга по именам сервисов в сети compose: `db:5432`, `reports:8001`, `redis:6379`, `backend:8000`.
+
+### Второй сервис и 503
+
+`app/services/reports_client.py`:
+
+```python
+REPORTS_URL = os.getenv("REPORTS_URL", "http://reports:8001")
+
+def notify_report(restaurant_id: int) -> None:
+    last_exc = None
+    for attempt in range(10):
+        try:
+            r = httpx.post(f"{REPORTS_URL}/report", json={"restaurant_id": restaurant_id}, timeout=2.0)
+            r.raise_for_status()
+            return
+        except Exception as exc:
+            last_exc = exc
+            time.sleep(0.5)
+    raise ReportsUnavailable(str(last_exc)) from last_exc
+```
+
+Ретраи (10 × 0.5 с) покрывают старт `reports` после `docker compose start reports`. Если сервис реально лежит — `ReportsUnavailable`.
+
+`app/routers/restaurants.py`, `create_restaurant`:
+
+```python
+try:
+    notify_report(r.id)
+except ReportsUnavailable:
+    raise HTTPException(status_code=503, detail="reports service unavailable")
+```
+
+`503` — «сервис временно недоступен»: второй сервис — внешняя зависимость, её падение не внутренняя ошибка backend.
+
+### Брокер: Redis Streams
+
+`app/events.py` — публикация:
+
+```python
+STREAM = "restaurant_events"
+
+def publish_restaurant_created(restaurant_id: int, title: str) -> None:
+    payload = json.dumps({"event": "restaurant_created", "restaurant_id": restaurant_id, "title": title})
+    _client.xadd(STREAM, {"payload": payload})
+```
+
+`notifier/main.py` — чтение:
+
+```python
+client.xgroup_create(STREAM, GROUP, id="$", mkstream=True)
+entries = client.xreadgroup(GROUP, CONSUMER, {STREAM: ">"}, count=10, block=5000)
+...
+print(f"NOTIFY restaurant_created id={rid} title={title}", flush=True)
+client.xack(STREAM, GROUP, msg_id)
+```
+
+Почему Streams, а не pub/sub: `PUBLISH` теряет сообщение, если подписчика нет; `XADD` хранит его в стриме до `XACK`. Событие, отправленное при остановленном `notifier`, доставляется после `docker compose start notifier` — это и проверяет чекер (★★.2).
+
+### Кэш статистики
+
+`app/cache.py` — `get_json` / `set_json` / `invalidate_stats` в Redis. `/api/restaurants/stats`:
+
+```python
+cached = get_json("stats:restaurants")
+if cached is not None:
+    response.headers["X-Cache"] = "HIT"
+    return cached
+...
+set_json("stats:restaurants", result, ttl=60)
+response.headers["X-Cache"] = "MISS"
+```
+
+После создания/изменения/удаления ресторана или отзыва вызывается `invalidate_stats()` → следующий запрос снова `MISS` с свежими данными.
+
+### Nginx
+
+`nginx/nginx.conf`: `location /`, `/api/`, `/auth/`, `/static/`, `/health` → `proxy_pass http://backend:8000`. Единая точка входа `http://localhost:8080`: страница и API на одном origin.
+
+### Логи
+
+`main.py`, middleware `log_requests`:
+
+```python
+print(f"{request.method} {request.url.path} {response.status_code} {elapsed:.1f}ms")
+```
+
+Строка видна в `docker compose logs backend`. Аналогично `reports` пишет `REPORT ...`, `notifier` — `NOTIFY ...`.
+
+### CI
+
+- `.github/workflows/backcheck.yml` — обязательный workflow чекера.
+- `.github/workflows/ci.yml` — свой CI: сервис Postgres, `alembic upgrade head`, `python seeds.py`, `pytest -q`; тесты в `tests/test_api.py` (health, 401 без авторизации, 404).
+
+### Проверка чекером
+
+```bash
+pip install "git+https://github.com/bozhedom/backcheck.git"
+backcheck --lab 5 --stars
+```
+
+Перед прогоном Docker Desktop запущен, `docker compose up -d` работает. Чекер сам остановит `reports` и `notifier`, проверит 503 и доставку события по `second_service` и `broker` из `contract.json`.

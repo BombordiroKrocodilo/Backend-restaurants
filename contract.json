@@ -53,5 +53,23 @@
   },
   
   "frontend_url": "http://localhost:8000",
-  "cookie": { "login_path": "/auth/session" }
+  "cookie": { "login_path": "/auth/session" },
+
+  "compose_service": "backend",
+  "second_service": {
+    "name": "reports",
+    "trigger": { "method": "POST", "path": "/api/restaurants", "body": { "title": "BC", "address": "A", "cuisine": "C" } },
+    "expect_when_down": [502, 503, 504]
+  },
+  "proxy_url": "http://localhost:8080",
+  "cache": { "path": "/api/restaurants/stats", "header": "X-Cache" },
+  
+  "broker": {
+  "consumer": "notifier",
+  "trigger": {
+    "method": "POST",
+    "path": "/api/restaurants",
+    "body": { "title": "bc-{tag}", "address": "A", "cuisine": "C" }
+  }
+}
 }

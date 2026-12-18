@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, Query, HTTPException, Request
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, Query, HTTPException, Request, Response
+from fastapi.responses import Response as FastAPIResponse
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from typing import Optional
@@ -9,6 +9,9 @@ from ..deps import get_current_user, get_current_user_optional, require_owner_or
 from ..models import Restaurant, Review, User
 from ..schemas import RestaurantCreate, RestaurantUpdate, RestaurantOut
 from ..csrf import check_csrf
+from ..services.reports_client import notify_report, ReportsUnavailable
+from ..events import publish_restaurant_created
+from ..cache import get_json, set_json, invalidate_stats
 
 router = APIRouter(prefix="/api/restaurants", tags=["restaurants"])
 
@@ -26,6 +29,14 @@ def create_restaurant(
     db.add(r)
     db.commit()
     db.refresh(r)
+
+    try:
+        notify_report(r.id)
+    except ReportsUnavailable:
+        raise HTTPException(status_code=503, detail="reports service unavailable")
+
+    publish_restaurant_created(r.id, r.title)
+    invalidate_stats()
     return r
 
 
@@ -50,7 +61,12 @@ def list_restaurants(
 
 
 @router.get("/stats")
-def stats(db: Session = Depends(get_db)):
+def stats(response: FastAPIResponse, db: Session = Depends(get_db)):
+    cached = get_json("stats:restaurants")
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return cached
+
     rows = db.execute(
         select(
             Restaurant.id, Restaurant.title,
@@ -61,7 +77,8 @@ def stats(db: Session = Depends(get_db)):
         .group_by(Restaurant.id, Restaurant.title)
         .order_by(Restaurant.id)
     ).all()
-    return [
+
+    result = [
         {
             "restaurant_id": r.id,
             "title": r.title,
@@ -70,6 +87,9 @@ def stats(db: Session = Depends(get_db)):
         }
         for r in rows
     ]
+    set_json("stats:restaurants", result, ttl=60)
+    response.headers["X-Cache"] = "MISS"
+    return result
 
 
 @router.get("/{rid}", response_model=RestaurantOut)
@@ -96,6 +116,7 @@ def update_restaurant(
         setattr(r, k, v)
     db.commit()
     db.refresh(r)
+    invalidate_stats()
     return r
 
 
@@ -115,6 +136,7 @@ def replace_restaurant(
         setattr(r, k, v)
     db.commit()
     db.refresh(r)
+    invalidate_stats()
     return r
 
 
@@ -132,4 +154,5 @@ def delete_restaurant(
     require_owner_or_admin(r.owner_id, user)
     db.delete(r)
     db.commit()
+    invalidate_stats()
     return Response(status_code=204)
