@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Рестораны</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header>
+        <h1>Рестораны</h1>
+        <div id="auth-bar">
+            <form id="login-form" hidden>
+                <input id="login-username" placeholder="Логин" autocomplete="username" required>
+                <input id="login-password" type="password" placeholder="Пароль" autocomplete="current-password" required>
+                <button type="submit">Войти</button>
+                <button type="button" id="register-btn">Регистрация</button>
+            </form>
+            <div id="user-info" hidden>
+                <span id="user-name"></span>
+                <button id="logout-btn" type="button">Выйти</button>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <section id="restaurants-section">
+            <h2>Список ресторанов</h2>
+            <form id="restaurant-create-form" hidden>
+                <input id="r-title" placeholder="Название" required maxlength="200">
+                <input id="r-address" placeholder="Адрес" required maxlength="200">
+                <input id="r-cuisine" placeholder="Кухня" required maxlength="100">
+                <button type="submit">Добавить</button>
+            </form>
+
+            <form id="restaurant-edit-form" hidden>
+                <input type="hidden" id="edit-id">
+                <input id="edit-title" placeholder="Название" required maxlength="200">
+                <input id="edit-address" placeholder="Адрес" required maxlength="200">
+                <input id="edit-cuisine" placeholder="Кухня" required maxlength="100">
+                <button type="submit">Сохранить</button>
+                <button type="button" id="edit-cancel">Отмена</button>
+            </form>
+
+            <div id="restaurants-error" class="error" hidden></div>
+            <ul id="restaurants-list"></ul>
+        </section>
+
+        <section id="restaurant-detail" hidden>
+            <h2 id="detail-title"></h2>
+            <p id="detail-address"></p>
+            <p id="detail-cuisine"></p>
+            <button id="detail-back" type="button">← Назад</button>
+
+            <h3>Отзывы</h3>
+            <form id="review-create-form" hidden>
+                <input id="rev-author" placeholder="Автор" required maxlength="120">
+                <input id="rev-rating" type="number" min="1" max="5" placeholder="Оценка 1–5" required>
+                <input id="rev-text" placeholder="Текст" required maxlength="1000">
+                <button type="submit">Добавить отзыв</button>
+            </form>
+            <div id="reviews-error" class="error" hidden></div>
+            <ul id="reviews-list"></ul>
+        </section>
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script src="/static/app.js" defer></script>
+</body>
+</html>
